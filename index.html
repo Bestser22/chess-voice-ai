@@ -5,123 +5,424 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chess AI Coach</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 <style>
-body{background:#10131c;color:white;font-family:Arial;text-align:center;padding:15px}
+*{box-sizing:border-box}
+body{margin:0;padding:18px;background:#10131c;color:white;font-family:Arial;text-align:center}
 h1{color:#8ab4ff}
-#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(94vw,440px);margin:20px auto;border:3px solid #333}
-.square{aspect-ratio:1;display:flex;align-items:center;justify-content:center;font-size:clamp(25px,8vw,48px);position:relative}
+#status,#engineStatus{margin:10px;color:#bbb}
+#board{width:min(94vw,440px);aspect-ratio:1;display:grid;grid-template-columns:repeat(8,1fr);margin:18px auto;border:3px solid #333}
+.square{position:relative;display:flex;align-items:center;justify-content:center;font-size:clamp(25px,8vw,48px);cursor:pointer;user-select:none}
 .light{background:#eeeed2;color:#222}
 .dark{background:#769656;color:#222}
-.coord{position:absolute;font-size:10px;font-weight:bold}
+.selected{box-shadow:inset 0 0 0 5px #f6f669}
+.target:after{content:"";position:absolute;width:25%;height:25%;border-radius:50%;background:#245c32;opacity:.65}
+.capture:after{content:"";position:absolute;inset:4px;border:5px solid #245c32;border-radius:50%;opacity:.65}
+.coord{position:absolute;font-size:10px;font-weight:bold;pointer-events:none}
 .file{bottom:2px;right:4px}
 .rank{top:2px;left:4px}
 button,input{padding:12px;margin:5px;border:0;border-radius:9px;font-size:16px}
-button{background:#477de0;color:white}
-input{width:85%;max-width:320px}
-#output{color:#8ab4ff;font-size:18px;margin:15px}
+button{background:#477de0;color:white;font-weight:bold}
+button:disabled{opacity:.4}
+input{width:min(90%,320px);background:#252b3b;color:white}
+#output{color:#8ab4ff;font-size:19px;margin:16px}
+.small{color:#999;font-size:12px}
 </style>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 </head>
 <body>
 <h1>CHESS AI COACH</h1>
-<p id="status">White to move</p>
+<div id="engineStatus">Stockfish not started</div>
+<div id="status">White to move</div>
 <div id="board"></div>
+
 <button onclick="startEngine()">Start Stockfish</button>
-<button onclick="suggest()">Find best move</button>
+<button onclick="suggestMove()">Find best move</button>
 <br>
-<input id="move" placeholder="Example: e2 to e4">
-<button onclick="playMove()">Play move</button>
+<input id="moveInput" placeholder="Example: e2 to e4">
+<br>
+<button onclick="playTypedMove()">Play move</button>
 <button onclick="listen()">Speak move</button>
-<div id="output">Engine not started</div>
+<button onclick="undoMove()">Undo</button>
+<button onclick="resetGame()">Reset</button>
+<br>
 <button onclick="repeatVoice()">Repeat voice</button>
-<button onclick="resetGame()">Reset game</button>
+
+<div id="output">Ready</div>
+<div class="small">For practice and position analysis. Connect AirPods for spoken output.</div>
 
 <script>
-const game=new Chess();
-const board=document.getElementById("board");
-const output=document.getElementById("output");
-const statusText=document.getElementById("status");
-const glyph={wK:"♔",wQ:"♕",wR:"♖",wB:"♗",wN:"♘",wP:"♙",bK:"♚",bQ:"♛",bR:"♜",bB:"♝",bN:"♞",bP:"♟"};
-let engine=null,lastVoice="",selected=null;
+"use strict";
 
-function render(){
- board.innerHTML="";
- const pos=game.board();
- for(let r=0;r<8;r++)for(let c=0;c<8;c++){
-  const sq="abcdefgh"[c]+(8-r);
-  const el=document.createElement("div");
-  el.className="square "+((r+c)%2?"dark":"light");
-  const p=pos[r][c];
-  if(p)el.textContent=glyph[p.color+p.type];
-  if(r===7){const f=document.createElement("span");f.className="coord file";f.textContent="abcdefgh"[c];el.appendChild(f);}
-  if(c===0){const n=document.createElement("span");n.className="coord rank";n.textContent=8-r;el.appendChild(n);}
-  el.onclick=()=>clickSquare(sq);
-  board.appendChild(el);
- }
- statusText.textContent=game.isCheckmate()?"Checkmate":game.isDraw()?"Draw":game.turn()==="w"?"White to move":"Black to move";
+const game = new Chess();
+const board = document.getElementById("board");
+const output = document.getElementById("output");
+const statusText = document.getElementById("status");
+const engineStatus = document.getElementById("engineStatus");
+const moveInput = document.getElementById("moveInput");
+
+const glyph = {
+  wK:"♔",wQ:"♕",wR:"♖",wB:"♗",wN:"♘",wP:"♙",
+  bK:"♚",bQ:"♛",bR:"♜",bB:"♝",bN:"♞",bP:"♟"
+};
+
+let engine = null;
+let engineReady = false;
+let searching = false;
+let selected = null;
+let lastVoice = "";
+let searchNumber = 0;
+let bestMove = null;
+
+function say(text) {
+  lastVoice = text;
+  if (!("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const speech = new SpeechSynthesisUtterance(text);
+  speech.lang = "en-US";
+  speech.rate = 0.95;
+  window.speechSynthesis.speak(speech);
 }
-function clickSquare(sq){
- if(!selected){if(game.get(sq))selected=sq;return;}
- const move=game.move({from:selected,to:sq,promotion:"q"});
- selected=null;
- if(move){render();output.textContent="Move: "+move.san;}
- else if(game.get(sq))selected=sq;
+
+function repeatVoice() {
+  if (lastVoice) say(lastVoice);
 }
-function playMove(){
- const t=document.getElementById("move").value.toLowerCase().trim();
- const m=t.match(/([a-h][1-8])\s*(?:to|-| )\s*([a-h][1-8])/);
- if(!m){output.textContent="Use format e2 to e4";return;}
- const result=game.move({from:m[1],to:m[2],promotion:"q"});
- if(!result){output.textContent="Illegal move";return;}
- document.getElementById("move").value="";
- render();
+
+function renderBoard() {
+  board.innerHTML = "";
+  const position = game.board();
+  const legalMoves = selected
+    ? game.moves({square:selected, verbose:true})
+    : [];
+
+  const targets = legalMoves.map(m => m.to);
+
+  for (let r=0; r<8; r++) {
+    for (let c=0; c<8; c++) {
+      const squareName = "abcdefgh"[c] + (8-r);
+      const piece = position[r][c];
+      const el = document.createElement("div");
+
+      el.className = "square " + ((r+c)%2 ? "dark" : "light");
+
+      if (selected === squareName) el.classList.add("selected");
+      if (targets.includes(squareName)) {
+        el.classList.add(piece ? "capture" : "target");
+      }
+
+      if (piece) el.textContent = glyph[piece.color + piece.type];
+
+      if (r === 7) {
+        const file = document.createElement("span");
+        file.className = "coord file";
+        file.textContent = "abcdefgh"[c];
+        el.appendChild(file);
+      }
+
+      if (c === 0) {
+        const rank = document.createElement("span");
+        rank.className = "coord rank";
+        rank.textContent = 8-r;
+        el.appendChild(rank);
+      }
+
+      el.addEventListener("click", () => clickSquare(squareName));
+      board.appendChild(el);
+    }
+  }
+
+  updateStatus();
 }
-function startEngine(){
- try{
-  engine=new Worker("https://cdn.jsdelivr.net/npm/stockfish@16.0.0/src/stockfish.js");
-  engine.onmessage=e=>{
-   const line=e.data;
-   if(typeof line!=="string")return;
-   if(line.startsWith("bestmove")){
-    const uci=line.split(" ")[1];
-    if(!uci||uci==="(none)")return;
-    const from=uci.slice(0,2),to=uci.slice(2,4);
-    output.textContent="Best move: "+from+" to "+to;
-    lastVoice="Best move is "+from+" to "+to;
-    speak(lastVoice);
-   }
+
+function updateStatus() {
+  if (game.in_checkmate()) {
+    statusText.textContent = "Checkmate";
+  } else if (game.in_draw()) {
+    statusText.textContent = "Draw";
+  } else if (game.in_check()) {
+    statusText.textContent = "Check!";
+  } else {
+    statusText.textContent =
+      game.turn() === "w" ? "White to move" : "Black to move";
+  }
+}
+
+function stopSearch() {
+  if (engine && searching) {
+    engine.postMessage("stop");
+    searching = false;
+  }
+}
+
+function clickSquare(square) {
+  if (game.game_over()) return;
+
+  const piece = game.get(square);
+
+  if (!selected) {
+    if (piece && piece.color === game.turn()) {
+      selected = square;
+      renderBoard();
+    }
+    return;
+  }
+
+  if (piece && piece.color === game.turn()) {
+    selected = square;
+    renderBoard();
+    return;
+  }
+
+  const options = game.moves({square:selected, verbose:true})
+    .filter(m => m.to === square);
+
+  if (!options.length) {
+    selected = null;
+    renderBoard();
+    return;
+  }
+
+  let promotion = "q";
+
+  if (options.some(m => m.flags.includes("p"))) {
+    const choice = prompt("Promote to queen, rook, bishop or knight? (q/r/b/n)", "q");
+    promotion = (choice || "q").toLowerCase();
+    if (!["q","r","b","n"].includes(promotion)) promotion = "q";
+  }
+
+  makeMove({from:selected,to:square,promotion});
+}
+
+function makeMove(move) {
+  stopSearch();
+
+  let result;
+  try {
+    result = game.move(move);
+  } catch (error) {
+    result = null;
+  }
+
+  selected = null;
+
+  if (!result) {
+    output.textContent = "That move is not legal";
+    renderBoard();
+    return;
+  }
+
+  renderBoard();
+  output.textContent = "Played: " + result.san;
+}
+
+function parseMove(text) {
+  const cleaned = text.toLowerCase()
+    .replace(/zero/g,"0")
+    .replace(/\bto\b/g," ")
+    .replace(/\s+/g," ")
+    .trim();
+
+  const match = cleaned.match(/\b([a-h][1-8])\s+([a-h][1-8])\b/);
+
+  if (match) {
+    return {from:match[1],to:match[2],promotion:"q"};
+  }
+
+  const compact = cleaned.match(/\b([a-h][1-8])([a-h][1-8])([qrbn])?\b/);
+
+  if (compact) {
+    return {
+      from:compact[1],
+      to:compact[2],
+      promotion:compact[3] || "q"
+    };
+  }
+
+  return cleaned;
+}
+
+function playTypedMove() {
+  const text = moveInput.value.trim();
+  if (!text) return;
+
+  const move = parseMove(text);
+  let result = null;
+
+  try {
+    if (typeof move === "object") {
+      result = game.move(move);
+    } else {
+      result = game.move(move, {sloppy:true});
+    }
+  } catch (error) {
+    result = null;
+  }
+
+  if (!result) {
+    output.textContent = "Move not understood or illegal. Try e2 to e4.";
+    return;
+  }
+
+  stopSearch();
+  selected = null;
+  moveInput.value = "";
+  renderBoard();
+  output.textContent = "Played: " + result.san;
+}
+
+moveInput.addEventListener("keydown", event => {
+  if (event.key === "Enter") playTypedMove();
+});
+
+function startEngine() {
+  if (engine) {
+    output.textContent = "Stockfish is already loaded";
+    return;
+  }
+
+  if (!window.Worker) {
+    engineStatus.textContent = "This browser does not support Web Workers";
+    return;
+  }
+
+  engineStatus.textContent = "Loading Stockfish...";
+  output.textContent = "Downloading chess engine. Please wait.";
+
+  try {
+    engine = new Worker("./stockfish-19-lite-single.js");
+
+    engine.onmessage = event => {
+      const message = String(event.data);
+
+      if (message === "uciok") {
+        engine.postMessage("isready");
+      }
+
+      if (message === "readyok") {
+        engineReady = true;
+        engineStatus.textContent = "Stockfish ready";
+        output.textContent = "Engine loaded successfully";
+      }
+
+      if (message.startsWith("info") && message.includes("score")) {
+        const score = message.match(/score (cp|mate) (-?\d+)/);
+        if (score) {
+          const value = score[1] === "mate"
+            ? "Mate in " + score[2]
+            : "Evaluation: " + (Number(score[2])/100).toFixed(2);
+          engineStatus.textContent = "Stockfish ready · " + value;
+        }
+      }
+
+      if (message.startsWith("bestmove")) {
+        searching = false;
+        const uci = message.split(/\s+/)[1];
+
+        if (!uci || uci === "(none)" || uci === "0000") {
+          output.textContent = "No legal move available";
+          return;
+        }
+
+        bestMove = {
+          from:uci.slice(0,2),
+          to:uci.slice(2,4),
+          promotion:uci[4] || "q"
+        };
+
+        const description =
+          "Best move: " + bestMove.from + " to " + bestMove.to +
+          (bestMove.promotion !== "q" ? " promoting to " + bestMove.promotion : "");
+
+        output.textContent = description;
+        say(description);
+      }
+    };
+
+    engine.onerror = error => {
+      engineStatus.textContent = "Engine failed to load";
+      output.textContent = "Check that both Stockfish files are in the repository root.";
+      console.error(error);
+      engine = null;
+      engineReady = false;
+    };
+
+    engine.postMessage("uci");
+  } catch (error) {
+    engineStatus.textContent = "Could not start Stockfish";
+    output.textContent = error.message;
+    engine = null;
+  }
+}
+
+function suggestMove() {
+  if (!engineReady) {
+    output.textContent = "Start Stockfish and wait until it says ready";
+    return;
+  }
+
+  if (game.game_over()) {
+    output.textContent = "The game has ended";
+    return;
+  }
+
+  stopSearch();
+  bestMove = null;
+  searching = true;
+  searchNumber++;
+
+  output.textContent = "Calculating best move...";
+
+  engine.postMessage("position fen " + game.fen());
+  engine.postMessage("go depth 14");
+}
+
+function undoMove() {
+  stopSearch();
+  game.undo();
+  selected = null;
+  bestMove = null;
+  renderBoard();
+  output.textContent = "Last move undone";
+}
+
+function resetGame() {
+  stopSearch();
+  game.reset();
+  selected = null;
+  bestMove = null;
+  moveInput.value = "";
+  renderBoard();
+  output.textContent = "New game started";
+}
+
+function listen() {
+  const Recognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!Recognition) {
+    moveInput.focus();
+    say("Use the microphone on your keyboard to dictate a move");
+    output.textContent = "Use your iPhone keyboard microphone";
+    return;
+  }
+
+  const recognition = new Recognition();
+  recognition.lang = "en-US";
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+
+  recognition.onresult = event => {
+    moveInput.value = event.results[0][0].transcript;
+    playTypedMove();
   };
-  engine.postMessage("uci");
-  engine.postMessage("isready");
-  output.textContent="Stockfish started";
- }catch(e){output.textContent="Could not start Stockfish. Try another browser.";}
+
+  recognition.onerror = () => {
+    output.textContent = "Voice recognition failed. Try keyboard dictation.";
+  };
+
+  recognition.start();
 }
-function suggest(){
- if(!engine){output.textContent="Start Stockfish first";return;}
- output.textContent="Calculating...";
- engine.postMessage("position fen "+game.fen());
- engine.postMessage("go depth 15");
-}
-function speak(t){
- if(!("speechSynthesis" in window))return;
- speechSynthesis.cancel();
- const u=new SpeechSynthesisUtterance(t);
- u.lang="en-US";
- speechSynthesis.speak(u);
-}
-function repeatVoice(){if(lastVoice)speak(lastVoice);}
-function listen(){
- const R=window.SpeechRecognition||window.webkitSpeechRecognition;
- if(!R){document.getElementById("move").focus();speak("Use your keyboard microphone to dictate the move");return;}
- const r=new R();r.lang="en-US";
- r.onresult=e=>{
-  document.getElementById("move").value=e.results[0][0].transcript;
-  playMove();
- };
- r.start();
-}
-function resetGame(){game.reset();render();output.textContent="New game";}
-render();
+
+renderBoard();
 </script>
 </body>
 </html>
