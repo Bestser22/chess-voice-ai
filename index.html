@@ -1,0 +1,306 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess Voice AI</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<style>
+body {
+  background:#10141c;color:white;
+  font-family:Arial,sans-serif;
+  text-align:center;padding:15px;
+}
+h1 {color:#8ab4ff}
+#board {
+  display:grid;grid-template-columns:repeat(8,1fr);
+  max-width:440px;margin:20px auto;
+  border:3px solid #444;
+}
+.square {
+  aspect-ratio:1;display:flex;
+  align-items:center;justify-content:center;
+  font-size:clamp(25px,8vw,48px);
+  border:0;padding:0;
+}
+.light {background:#e8d5b5;color:#111}
+.dark {background:#769656;color:#111}
+.selected {outline:4px solid yellow;outline-offset:-4px}
+button,input,select {
+  padding:13px;border-radius:9px;
+  margin:5px;font-size:15px;
+}
+button {background:#315caa;color:white;border:0}
+input {width:85%;max-width:350px}
+.panel {
+  background:#202938;padding:15px;
+  border-radius:12px;margin:12px auto;
+  max-width:440px;
+}
+#answer {font-size:23px;color:#8cffaa}
+</style>
+</head>
+<body>
+
+<h1>CHESS VOICE AI</h1>
+<p>Free chess practice assistant</p>
+
+<div class="panel">
+  <label>Choose your color</label><br>
+  <select id="color">
+    <option value="b">Black</option>
+    <option value="w">White</option>
+  </select>
+</div>
+
+<div id="board"></div>
+
+<div class="panel">
+  <p id="status">Enter your opponent's move</p>
+  <input id="move" placeholder="Example: e7 to e5">
+  <br>
+  <button onclick="submitMove()">Submit move</button>
+  <button onclick="listen()">Voice input</button>
+</div>
+
+<div class="panel">
+  <p>ENGINE RECOMMENDATION</p>
+  <div id="answer">Waiting...</div>
+  <p id="detail"></p>
+  <button onclick="playBest()">Play recommended move</button>
+  <button onclick="speakBest()">Repeat audio</button>
+</div>
+
+<div class="panel">
+  <button onclick="undo()">Undo</button>
+  <button onclick="restart()">Restart</button>
+  <button onclick="analyze()">Analyze position</button>
+</div>
+
+<script>
+const game = new Chess();
+
+const pieces = {
+  K:"♔",Q:"♕",R:"♖",B:"♗",N:"♘",P:"♙",
+  k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"
+};
+
+let selected = null;
+let best = null;
+let bestSAN = "";
+let history = [];
+let lastAnalysis = "";
+
+function render() {
+  const board = document.getElementById("board");
+  board.innerHTML = "";
+
+  const rows = game.board();
+
+  rows.forEach((row,r) => {
+    row.forEach((piece,c) => {
+      const square = document.createElement("button");
+      const file = "abcdefgh"[c];
+      const rank = 8-r;
+      const name = file+rank;
+
+      square.className =
+        "square "+((r+c)%2 ? "dark":"light");
+
+      if(selected === name)
+        square.classList.add("selected");
+
+      square.textContent =
+        piece ? pieces[piece.type === piece.type.toUpperCase()
+          ? piece.color === "w" ? piece.type : piece.type.toLowerCase()
+          : piece.type] : "";
+
+      square.onclick = () => clickSquare(name);
+      board.appendChild(square);
+    });
+  });
+}
+
+function clickSquare(sq) {
+  if(!selected) {
+    selected = sq;
+  } else {
+    const move = game.move({
+      from:selected,
+      to:sq,
+      promotion:"q"
+    });
+
+    selected = null;
+
+    if(move) {
+      best = null;
+      render();
+      status("Position updated. Analyze when ready.");
+    }
+  }
+  render();
+}
+
+function status(message) {
+  document.getElementById("status").textContent=message;
+}
+
+function normalize(text) {
+  return text.toLowerCase()
+    .replace(/to/g," ")
+    .replace(/eight/g,"8")
+    .replace(/seven/g,"7")
+    .replace(/six/g,"6")
+    .replace(/five/g,"5")
+    .replace(/four/g,"4")
+    .replace(/three/g,"3")
+    .replace(/two/g,"2")
+    .replace(/one/g,"1")
+    .replace(/zero/g,"0")
+    .replace(/[^a-h1-8]/g,"");
+}
+
+function submitMove() {
+  const raw = document.getElementById("move").value.trim();
+  let move = null;
+
+  const uci = normalize(raw);
+
+  if(/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) {
+    move = game.move({
+      from:uci.slice(0,2),
+      to:uci.slice(2,4),
+      promotion:uci[4] || "q"
+    });
+  }
+
+  if(!move) {
+    try {
+      move = game.move(raw);
+    } catch(e) {}
+  }
+
+  if(!move) {
+    status("Invalid move. Try coordinates like e7 to e5.");
+    return;
+  }
+
+  best=null;
+  document.getElementById("move").value="";
+  render();
+  analyze();
+}
+
+async function analyze() {
+  if(game.game_over()) {
+    status("Game over.");
+    return;
+  }
+
+  status("Checking free chess evaluation...");
+
+  try {
+    const url =
+      "https://lichess.org/api/cloud-eval?fen="+
+      encodeURIComponent(game.fen())+
+      "&multiPv=1";
+
+    const response = await fetch(url);
+
+    if(!response.ok)
+      throw new Error("Position not cached");
+
+    const data = await response.json();
+
+    if(!data.pvs || !data.pvs.length)
+      throw new Error("No move found");
+
+    const uci = data.pvs[0].moves.split(" ")[0];
+
+    const test = new Chess(game.fen());
+
+    const move = test.move({
+      from:uci.slice(0,2),
+      to:uci.slice(2,4),
+      promotion:uci[4] || "q"
+    });
+
+    if(!move) throw new Error("Invalid engine move");
+
+    best = uci;
+    bestSAN = move.san;
+    lastAnalysis = bestSAN;
+
+    document.getElementById("answer").textContent=bestSAN;
+    document.getElementById("detail").textContent=
+      "Coordinates: "+uci+
+      " | Depth: "+data.depth;
+
+    status("Recommendation available.");
+    speakBest();
+
+  } catch(error) {
+    best=null;
+    document.getElementById("answer").textContent=
+      "Position unavailable";
+    document.getElementById("detail").textContent=
+      "Try opening the position in Lichess Analysis.";
+    status("Free cloud evaluation did not have this position cached.");
+  }
+}
+
+function playBest() {
+  if(!best) return;
+
+  game.move({
+    from:best.slice(0,2),
+    to:best.slice(2,4),
+    promotion:best[4] || "q"
+  });
+
+  best=null;
+  render();
+  status("Move played on practice board.");
+}
+
+function speakBest() {
+  if(!best) return;
+
+  const from=best.slice(0,2);
+  const to=best.slice(2,4);
+
+  const utterance = new SpeechSynthesisUtterance(
+    "Recommended move. "+from+" to "+to
+  );
+
+  utterance.rate=1;
+  speechSynthesis.speak(utterance);
+}
+
+function listen() {
+  status("Use your iPhone keyboard microphone to dictate.");
+  document.getElementById("move").focus();
+}
+
+function undo() {
+  game.undo();
+  best=null;
+  render();
+  status("Last move undone.");
+}
+
+function restart() {
+  game.reset();
+  best=null;
+  selected=null;
+  document.getElementById("answer").textContent="Waiting...";
+  document.getElementById("detail").textContent="";
+  render();
+  status("New game started.");
+}
+
+render();
+</script>
+</body>
+</html>
